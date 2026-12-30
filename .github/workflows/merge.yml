@@ -1,0 +1,70 @@
+name: Merge IPTV lists
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/merge.yml"]
+  schedule:
+    - cron: "17 2 * * *"   # every day, 02:17 UTC
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Merge
+        run: |
+          cat > /tmp/merge.py <<'PY'
+          import re, urllib.request
+
+          # To add a list: copy a line, change the name and the link
+          LISTS = [
+              ("Jordan", "https://iptv-org.github.io/iptv/countries/jo.m3u"),
+              ("Israel", "https://iptv-org.github.io/iptv/countries/il.m3u"),
+              ("Canada", "https://iptv-org.github.io/iptv/countries/ca.m3u"),
+          ]
+
+          seen, out, guides = set(), [], []
+          for group, link in LISTS:
+              with urllib.request.urlopen(link, timeout=60) as r:
+                  lines = r.read().decode("utf-8-sig").splitlines()
+              if not lines or not lines[0].startswith("#EXTM3U"):
+                  raise SystemExit(f"{group}: not a playlist, keeping the old file")
+              guides += re.findall(r'x-tvg-url="([^"]+)"', lines[0])
+              entry, count = [], 0
+              for line in map(str.strip, lines[1:]):
+                  if not line:
+                      continue
+                  if line.startswith("#EXTINF"):
+                      line = re.sub(r'\s*group-title="[^"]*"', "", line)
+                      line = re.sub(r"^(#EXTINF:-?\d+)", rf'\1 group-title="{group}"', line)
+                      entry = [line]
+                  elif line.startswith("#"):
+                      entry.append(line)
+                  else:
+                      if entry and line not in seen:
+                          seen.add(line)
+                          out += entry + [line]
+                          count += 1
+                      entry = []
+              if count == 0:
+                  raise SystemExit(f"{group}: no channels, keeping the old file")
+              print(f"{group}: {count} channels")
+
+          head = "#EXTM3U" + (f' x-tvg-url="{",".join(dict.fromkeys(guides))}"' if guides else "")
+          with open("all.m3u", "w", encoding="utf-8") as f:
+              f.write("\n".join([head] + out) + "\n")
+          print("Total:", len(seen))
+          PY
+          python3 /tmp/merge.py
+
+      - name: Save
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add all.m3u
+          git diff --cached --quiet || (git commit -m "Update channels" && git push)
